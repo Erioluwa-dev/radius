@@ -180,6 +180,17 @@ it('opening an existing chat from an idle unbound page restores its position', a
   expect(viewport().scrollTop).toBe(2010)
 })
 
+it('opening an existing chat while a first message is starting restores its position', async () => {
+  savePosition('chat-b', 'b-20', -10)
+  await send('first')
+  await render(unbound, [entry('first')])
+  const before = viewport()
+
+  await render(existing('chat-b'), historyOf('b'))
+  expect(viewport()).not.toBe(before)
+  expect(viewport().scrollTop).toBe(2010)
+})
+
 it('the same chat on another surface rebuilds the transcript', async () => {
   savePosition('chat-a', 'a-12', -25)
   savePosition('chat-a', 'a-20', -10, 'other-surface')

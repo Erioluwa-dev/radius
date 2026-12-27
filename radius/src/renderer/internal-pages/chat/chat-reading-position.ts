@@ -32,8 +32,9 @@ export function useChatReadingPosition({ chatId, surfaceId, isStartingChat, acce
   const readingPosition = React.useMemo(() => createChatReadingPosition(chatId, surfaceId), [chatId, surfaceId])
   const [mounted, setMounted] = React.useState({ positionKey: readingPosition.key, transcriptKey: 0 })
   if (mounted.positionKey !== readingPosition.key) {
-    // A host snapshot can bind the id before the start result reports it.
-    const isFirstSubmit = mounted.positionKey === UNBOUND_KEY
+    // A host snapshot can bind the id before the start result reports it. A
+    // saved turn means the id belongs to an existing chat that must restore it.
+    const isFirstSubmit = mounted.positionKey === UNBOUND_KEY && readingPosition.initial?.kind !== 'turn'
       && (isStartingChat || acceptedStartChatId === chatId)
     setMounted({
       positionKey: readingPosition.key,
