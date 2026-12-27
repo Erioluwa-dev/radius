@@ -283,3 +283,16 @@ test('terminal and diff automation destinations resolve explicit workspace scope
     assert.equal(f.calls.length, 1)
   }
 })
+
+test('plain chat promotes before building a cold destination and scoped URLs never consume the spare', async () => {
+  const f = fixture()
+  f.port.promoteWarm = () => 42
+  f.port.policy.newTabOptions = () => { throw Error('Unexpected cold preparation') }
+  assert.equal((await f.service.execute('open', { url: 'radius://chat/' })).tabId, 42)
+  for (const url of ['radius://chat/?id=existing', 'radius://chat/?projectPath=other', 'https://example.org/']) {
+    const cold = fixture()
+    cold.port.promoteWarm = () => { throw Error('Unexpected promotion') }
+    await cold.service.execute('open', { url })
+    assert.equal(cold.calls.length, 1)
+  }
+})

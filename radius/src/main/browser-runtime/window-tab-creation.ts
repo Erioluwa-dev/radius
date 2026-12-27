@@ -8,7 +8,7 @@ import type { NewtabSeedResolver } from './split-url-policy'
 import { workspaceTabExtras, type WorkspaceTabDescriptor } from '@shared/tabs/workspace-tab-descriptor'
 import { requestedWorkspace } from './window-workspace-attachment'
 import { jsonValueSignature } from '@shared/state/json-value-signature'
-import { parseTerminalPopoutPageUrl, parseProjectGitDiffPageUrl } from '@shared/internal-pages/urls'
+import { FOCUSED_NEWTAB_URL, NEWTAB_URL, parseTerminalPopoutPageUrl, parseProjectGitDiffPageUrl } from '@shared/internal-pages/urls'
 import type { BrowserWindowModel } from '@inspector/browser-runtime'
 
 export type CreatedTabFocus = 'address' | 'chat-composer' | 'page' | 'preserve'
@@ -77,19 +77,27 @@ export class WindowTabCreationService {
     if (workspace && (workspace.rootPath !== request?.rootPath || workspace.worktreeStatus === 'deleting')) throw Error('The requested workspace is no longer available')
     const placement = value.afterTabId === undefined ? undefined : { afterTabId: value.afterTabId as number }
     const mode = (value.focus as CreatedTabFocus | undefined) ?? (!raw ? 'address' : isChatComposerSurfaceUrl(url) ? 'chat-composer' : 'page')
-    const prepared = prepareWindowCreationUrl(model, placement, url, value.tabExtras, profile, this.port.seed,
-      workspace ? workspaceTabExtras(workspace) : undefined)
-    if (prepared.transferUrl) throw Error('Terminal transfers require the scoped terminal creation command')
-    const destination = mode === 'chat-composer' ? withInitialChatComposerFocus(prepared.url) : prepared.url
-    const options = this.port.policy.newTabOptions(destination, placement, placement ? model() : undefined)
-    const driver = electronWindowDriver(this.port.window, { ...this.port.policy, newTabOptions: () => ({ ...options,
-      metadata: browserShellMetadataWithTabExtras(options.metadata, browserShellTabExtrasFromMetadata(prepared.metadata), false),
-    }) })
-    if (!current()) throw Error('Tab creation is no longer authorized')
-    const warmId = value.active !== false && !placement && !workspace && value.tabExtras === undefined
-      ? this.port.promoteWarm?.(url) : null
-    const receipt = warmId ? { tabId: warmId } : await driver.execute({ type: 'open', active: value.active !== false,
-      ...(placement ? { placement, expectedRevision: model().revision } : {}) }) as { tabId: number }
+    // Only a plain request can use the already validated, already seeded
+    // document. Never strip query data supplied by a caller to make it fit.
+    const blank = !raw || url === NEWTAB_URL || url === FOCUSED_NEWTAB_URL
+    const warmId = blank && value.active !== false && !placement && !workspace && value.tabExtras === undefined
+      ? this.port.promoteWarm?.(raw ? url : NEWTAB_URL) : null
+    let receipt: { tabId: number }
+    if (warmId) {
+      receipt = { tabId: warmId }
+    } else {
+      const prepared = prepareWindowCreationUrl(model, placement, url, value.tabExtras, profile, this.port.seed,
+        workspace ? workspaceTabExtras(workspace) : undefined)
+      if (prepared.transferUrl) throw Error('Terminal transfers require the scoped terminal creation command')
+      const destination = mode === 'chat-composer' ? withInitialChatComposerFocus(prepared.url) : prepared.url
+      const options = this.port.policy.newTabOptions(destination, placement, placement ? model() : undefined)
+      const driver = electronWindowDriver(this.port.window, { ...this.port.policy, newTabOptions: () => ({ ...options,
+        metadata: browserShellMetadataWithTabExtras(options.metadata, browserShellTabExtrasFromMetadata(prepared.metadata), false),
+      }) })
+      if (!current()) throw Error('Tab creation is no longer authorized')
+      receipt = await driver.execute({ type: 'open', active: value.active !== false,
+        ...(placement ? { placement, expectedRevision: model().revision } : {}) }) as { tabId: number }
+    }
     if (value.active !== false && current() && this.port.window.getBrowserTab(receipt.tabId)?.focused === true) {
       try { await this.port.focus(receipt.tabId, mode) }
       catch (error) {

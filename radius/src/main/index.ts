@@ -654,6 +654,7 @@ import {
   WARM_NEWTAB_PROMOTION_REJECTED_CHANNEL,
   WARM_NEWTAB_STAGE_PRESENTATION_SEED_CHANNEL,
   isWarmNewtabSurfaceDisabled,
+  managedChatPrewarmEnabled,
   type WarmNewtabAvailabilityPayload,
   type WarmNewtabBurstStartedPayload,
   type WarmNewtabBurstSettledPayload,
@@ -696,10 +697,9 @@ import {
 import {
   parseNewtabPresentationSeed,
   withNewtabPresentationSeed,
-  stripNewtabPresentationSeedFromUrl,
   type NewtabPresentationSeed,
 } from '@shared/internal-pages/newtab-presentation-seed'
-import { RADIUS_CORE_EXTENSION_ID, parseRadiusCoreSurfaceUrl } from '@shared/radius-core-surfaces'
+import { RADIUS_CORE_EXTENSION_ID } from '@shared/radius-core-surfaces'
 import { browserShellMetadataWithTabExtras, browserShellTabExtrasFromMetadata } from '@shared/tabs/tab-extras'
 import {
   EXTENSION_CONFIRM_INSTALL_CHANNEL,
@@ -2353,7 +2353,6 @@ let newTabShortcutBurstSequence = 0
  * false means the caller must synchronously create exactly one cold tab.
  */
 function tryPromoteWarmNewtabSurfaceForShortcut(window: BrowserWindow): boolean {
-  if (isWarmNewtabSurfaceDisabled()) return false
   if (window.isDestroyed()) return false
   const managed = nativeWindowNewtabServices.get(window.id)
   if (managed) return managed.surface.promote({
@@ -2361,6 +2360,7 @@ function tryPromoteWarmNewtabSurfaceForShortcut(window: BrowserWindow): boolean 
     highlighted: true,
   })
   if (browserWindowRuntimes.has(window.id)) return false
+  if (isWarmNewtabSurfaceDisabled()) return false
   const shellWebContents = window.webContents
   const state = warmNewtabStateByShellWebContentsId.get(shellWebContents.id)
   if (state?.ready !== true || !state.webContentsId) return false
@@ -2409,6 +2409,9 @@ function newtabPresentationSeedForWindow(window: BrowserWindow, scope?: import('
 
 function radiusTabDefaults(window: BrowserWindow, profile: NonNullable<ReturnType<typeof resolveBrowserShellProfileForWindow>>) {
   return {
+    // Raw restore windows configure BrowserTabs through setDefaults.
+    // Explicit destinations (including extension overrides) still win.
+    newTabPage: NEWTAB_URL,
     partition: profile.partition,
     preloadPath: getContentViewKeybindingsPreloadPath(),
     webPreferences: radiusContentWebPreferencesForNewTab(window),
@@ -4952,11 +4955,11 @@ function startBrowserWindowRuntime(createdWindow: BrowserWindow, profileId: stri
       focusRestoredTab: tabId => requestWindowSelectionFocus(tabId, 'default'),
       changed: refreshApplicationMenu, report: error => console.error('[native-undo]', error),
     })))
+  const newTabDestination = () => resolveInternalPageAlias(
+    withProfileNewtabOverride(currentProfile())?.newtabOverride?.url ?? NEWTAB_URL)
   const newTabOptions: import('./browser-runtime/electron-window-driver').WindowSessionPolicy['newTabOptions'] = (requestedUrl, placement, model) => {
-      const profile = currentProfile()
       const url = requestedUrl ?? withNewtabPresentationSeed(
-        resolveInternalPageAlias(withProfileNewtabOverride(profile)?.newtabOverride?.url ?? NEWTAB_URL),
-        newtabPresentationSeedForWindow(createdWindow))
+        newTabDestination(), newtabPresentationSeedForWindow(createdWindow))
       const baseMetadata = metadataWithRadiusCoreSurfaceInstanceForInternalPageUrl(undefined, url)
       const metadata = placement ? metadataForNativeTabCreation(
         model ?? (() => (nativeWindow as import('./browser-runtime/electron-window-driver').NativeSessionWindow).getBrowserTabModelSnapshot()),
@@ -4978,7 +4981,6 @@ function startBrowserWindowRuntime(createdWindow: BrowserWindow, profileId: stri
     // share their promise, and this synchronous commit creates one owner.
     if (nativeWindowNewtabServices.has(createdWindow.id)) return
     const policy = createWindowNewtabPolicy(currentProfile, getSettingsPreferencesPayload())
-    const target = () => resolveInternalPageAlias(withProfileNewtabOverride(currentProfile())?.newtabOverride?.url ?? NEWTAB_URL)
     const surface = new WindowWarmSurface({
       window: requireNativeWarmSurfaceWindow(nativeWindow),
       observePrewarmBudget: changed => {
@@ -4988,8 +4990,8 @@ function startBrowserWindowRuntime(createdWindow: BrowserWindow, profileId: stri
         events.on('browser-prewarm-budget-changed', changed)
         return () => { events.removeListener('browser-prewarm-budget-changed', changed) }
       },
-      enabled: () => !isWarmNewtabSurfaceDisabled() && parseRadiusCoreSurfaceUrl(target())?.surfaceName === 'chat',
-      authorized: () => !appQuitRequested && runtime.isAuthorized(), target, seed: policy.seed,
+      enabled: () => managedChatPrewarmEnabled() && newTabDestination() === NEWTAB_URL,
+      authorized: () => !appQuitRequested && runtime.isAuthorized(), target: newTabDestination, seed: policy.seed,
       ...(process.platform === 'darwin' ? {
         observePresentation: (presented: () => void) => subscribeNativeBrowserShellViewportPresented(createdWindow.webContents, id => {
           if (!createdWindow.isDestroyed() && nativeWindow.getBrowserTab(id)?.focused === true) presented()
@@ -5219,8 +5221,7 @@ function startBrowserWindowRuntime(createdWindow: BrowserWindow, profileId: stri
           promoteWarm: url => {
             const service = nativeWindowNewtabServices.get(createdWindow.id)
             if (!service) return null
-            const target = resolveInternalPageAlias(withProfileNewtabOverride(currentProfile())?.newtabOverride?.url ?? NEWTAB_URL)
-            if (stripNewtabPresentationSeedFromUrl(resolveInternalPageAlias(url)) !== stripNewtabPresentationSeedFromUrl(target)) return null
+            if (url !== NEWTAB_URL && url !== FOCUSED_NEWTAB_URL) return null
             return service.surface.promoteTab({ highlighted: true })
           },
           workspace: async request => (await import('./browser-runtime/window-workspace-policy')).resolveWindowWorkspace(request),
@@ -5445,9 +5446,11 @@ function startBrowserWindowRuntime(createdWindow: BrowserWindow, profileId: stri
     confirmBeforeUnload,
     ready: () => {
       if (process.platform === 'darwin') nativeReady()
-      // Prewarming is an explicit opt-in. Without it, even the model catalog
-      // waits for a creation capability instead of loading at native startup.
-      if (!isWarmNewtabSurfaceDisabled()) setImmediate(() => {
+      // Leave startup and custom new-tab destinations alone. The native budget
+      // decides whether a disposable blank chat can be prepared.
+      if (managedChatPrewarmEnabled()) setImmediate(() => {
+        if (appQuitRequested || createdWindow.isDestroyed() || !runtime.isAuthorized()) return
+        if (newTabDestination() !== NEWTAB_URL) return
         void loadWindowNewtabServices().catch(error => console.error('[warm-newtab] Deferred window service failed', error))
       })
       setImmediate(() => { if (!appQuitRequested) browserSync.start() })

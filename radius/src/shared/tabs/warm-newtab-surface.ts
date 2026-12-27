@@ -52,12 +52,12 @@ export const WARM_NEWTAB_PAGE_ADOPT_ACK_CHANNEL = 'newtab:adopt-ack'
 export const WARM_NEWTAB_PAGE_ADOPT_COMMIT_CHANNEL = 'newtab:adopt-commit'
 
 /**
- * The warm surface is disabled by default. Set this to '1' to force-disable it
+ * Set this to '1' to disable both managed and legacy prewarming
  * even when the opt-in flag is present.
  */
 export const WARM_NEWTAB_SURFACE_DISABLE_ENV = 'RADIUS_DISABLE_WARM_NEWTAB_SURFACE'
 
-/** Set to '1' to opt into the experimental warm surface keeper. */
+/** Set to '1' to also enable the legacy unmanaged keeper. */
 export const WARM_NEWTAB_SURFACE_ENABLE_ENV = 'RADIUS_ENABLE_WARM_NEWTAB_SURFACE'
 
 /** Handshake budget: past this the shell falls back to the cold path. */
@@ -106,3 +106,9 @@ export function isWarmNewtabSurfaceDisabled(
   return resolved?.[WARM_NEWTAB_SURFACE_ENABLE_ENV] !== '1'
 }
 import type { NewtabPresentationSeed } from '@shared/internal-pages/newtab-presentation-seed'
+
+// Managed windows use Electron's pressure-aware disposable surface budget.
+// Keep the renderer-owned legacy path opt-in.
+export function managedChatPrewarmEnabled(env: Record<string, string | undefined> = process.env): boolean {
+  return env[WARM_NEWTAB_SURFACE_DISABLE_ENV] !== '1' && env[WARM_NEWTAB_SURFACE_ENABLE_ENV] !== '0'
+}
